@@ -298,22 +298,25 @@ Os providers utilizados devem retornar **Registered**.
 
 ## Passo 2 - Criar o Resource Group
 
-Vamos criar o Resource Group para concentrar a rede, a identidade e a galeria. No meu laboratório escolhi **West US 2**.
+Crie um Resource Group para manter os recursos do laboratório organizados. Vou utilizar **West US 2**.
 
-Pelo portal:
+No Portal:
 
-1. Acesse o **Azure Portal**;
-2. Pesquise por **Resource groups**;
-3. Clique em **Create**;
-4. Informe:
-   * Subscription: Informe a subscription que será utilizada para a geração das imagens e alocação dos demais recursos;
-   * Resource group: 
-   ```text
-   rg-aib-lab-wus2-001
-   ```
-   * Region: `West US 2`;
-5. Clique em **Review + Create**;
-6. Clique em **Create**.
+1 - Acesse **Resource groups** e clique em **Create**;
+
+2 - Na aba **Basics**, selecione a mesma subscription que está ativa no Cloud Shell;
+
+3 - Em **Resource group**, informe:
+
+```text
+rg-aib-lab-wus2-001
+```
+
+4 - Em **Region**, selecione **West US 2**;
+
+5 - Clique em **Review + Create** e depois em **Create**.
+
+A região do Resource Group não define a região dos recursos criados nele. Por isso, também vamos selecionar **West US 2** ao criar a VNet, o NAT Gateway e a Managed Identity.
 
 ![azure-image-builder](assets/img/008/004-azure-image-builder-windows-linux.png){: .shadow .rounded-10 }
 <br>
@@ -322,18 +325,15 @@ Pelo portal:
 
 ## Passo 3 - Criar a VNet dedicada para o build
 
-Vamos utilizar uma VNet dedicada, com subnets separadas para a VM temporária, o ACI e as VMs de teste.
+A rede terá três subnets, cada uma com uma função:
 
-Neste exemplo iremos utilizar 3 subnets:
+| Subnet | Uso |
+| --- | --- |
+| `snet-aib-build-wus2-001` | VM temporária do build |
+| `snet-aib-aci-wus2-001` | ACI usado no build isolado |
+| `snet-aib-test-wus2-001` | VMs usadas nos testes das imagens |
 
-| Subnet                    | Finalidade                                                              |
-| ------------------------- | ----------------------------------------------------------------------- |
-| `snet-aib-build-wus2-001` | Subnet onde a VM temporária de build será criada                        |
-| `snet-aib-aci-wus2-001`   | Subnet reservada para o Azure Container Instance usado no build isolado |
-| `snet-aib-test-wus2-001`  | Subnet onde as VMs de validação da imagem serão criadas no final do laboratório |
-
-> O ACI é utilizado durante o build isolado. Ele não será instalado na imagem que publicaremos na galeria.
-{: .prompt-info }
+A subnet do ACI precisa ser delegada ao serviço Azure Container Instances. Vamos fazer isso no Passo 5.
 
 1. Pesquise por **Virtual networks**;
 2. Clique em **Create**;
@@ -384,14 +384,14 @@ Neste exemplo iremos utilizar 3 subnets:
 ![azure-image-builder](assets/img/008/005-azure-image-builder-windows-linux.png){: .shadow .rounded-10 }
 <br>
 
-> Confira a opção **Private subnet**. Se não existir saída para a internet, as atualizações do Windows e Linux poderão falhar. O NAT Gateway será configurado no próximo passo.
+Mantenha as três subnets como privadas, sem acesso de saída padrão. No próximo passo, vamos associar o NAT Gateway para permitir a saída necessária durante os builds e os testes.
 {: .prompt-warning }
 
 ---
 
 ## Passo 4 - Criar o NAT Gateway
 
-As subnets não terão saída padrão para a internet. Vamos associá-las ao **NAT Gateway** para permitir acesso aos endpoints e repositórios necessários.
+Como as subnets são privadas, precisamos configurar a saída para a internet. O NAT Gateway ficará associado às três subnets para permitir que o ACI e a VM de build acessem os serviços necessários durante a execução.
 
 1. Pesquise por **NAT Gateways**;
 2. Clique em **Create**;
@@ -402,7 +402,7 @@ As subnets não terão saída padrão para a internet. Vamos associá-las ao **N
    nat-aib-lab-wus2-001
    ```
    * Region: `West US 2`;
-   * SKU: Selecione a opção `Standard`
+   * SKU: selecione `Standard`;
 4. Em **Outbound IP**, configure:
    * Clique em **Add public IP addresses or prefixes**;
    * Clique em **Create a public IP address**;
@@ -410,29 +410,29 @@ As subnets não terão saída padrão para a internet. Vamos associá-las ao **N
    ```text
    pip-nat-aib-lab-wus2-001
    ```
-   * Clique em **OK** e em seguida em **SAVE**
-  
+   * Clique em **OK** e depois em **Save**.
+
 ![azure-image-builder](assets/img/008/013-azure-image-builder-windows-linux.png){: .shadow .rounded-10 }
 <br>
 
-5. Em **Networking**:
-   * Virtual Network: selecione `vnet-aib-lab-wus2-001`;
-   * Select specific subnets: selecione `snet-aib-build-wus2-001`, `snet-aib-aci-wus2-001` e `snet-aib-test-wus2-001`
-6. Clique em **Review + Create**;
-7. Clique em **Create**.
+5. Em **Networking**, selecione a VNet `vnet-aib-lab-wus2-001` e associe as três subnets:
+   * `snet-aib-build-wus2-001`;
+   * `snet-aib-aci-wus2-001`;
+   * `snet-aib-test-wus2-001`.
+6. Clique em **Review + Create** e depois em **Create**.
 
 ![azure-image-builder](assets/img/008/014-azure-image-builder-windows-linux.png){: .shadow .rounded-10 }
 <br>
+
+O NAT Gateway fornece conectividade de saída. Ele não libera conexões de entrada para as VMs.
 
 ---
 
 ## Passo 5 - Preparar a subnet do ACI e a Managed Identity
 
-### Delegando a subnet do ACI
+### Delegar a subnet do ACI
 
-Agora vamos delegar a subnet que será usada pelo Azure Container Instance durante o build isolado.
-
-Para esse passo, vamos utilizar o Cloud Shell:
+A subnet reservada para o ACI precisa da delegação `Microsoft.ContainerInstance/containerGroups`. Vou configurar isso pelo Cloud Shell:
 
 ```bash
 az network vnet subnet update \
@@ -441,60 +441,35 @@ az network vnet subnet update \
   --name snet-aib-aci-wus2-001 \
   --delegations Microsoft.ContainerInstance/containerGroups
 ```
+
 ![azure-image-builder](assets/img/008/006-azure-image-builder-windows-linux.png){: .shadow .rounded-10 }
 <br>
 
-Agora vamos guardar os IDs das subnets, pois eles serão usados no template do Image Builder:
+### Criar a Managed Identity
 
-```bash
-BUILD_SUBNET_ID=$(az network vnet subnet show \
-  --resource-group rg-aib-lab-wus2-001 \
-  --vnet-name vnet-aib-lab-wus2-001 \
-  --name snet-aib-build-wus2-001 \
-  --query id \
-  -o tsv)
+O Image Builder vai utilizar essa identidade para acessar a rede e publicar as versões na Compute Gallery. As permissões serão configuradas no Passo 8.
 
-ACI_SUBNET_ID=$(az network vnet subnet show \
-  --resource-group rg-aib-lab-wus2-001 \
-  --vnet-name vnet-aib-lab-wus2-001 \
-  --name snet-aib-aci-wus2-001 \
-  --query id \
-  -o tsv)
-
-echo $BUILD_SUBNET_ID
-echo $ACI_SUBNET_ID
-```
-![azure-image-builder](assets/img/008/007-azure-image-builder-windows-linux.png){: .shadow .rounded-10 }
-<br>
-
-> Esses IDs serão utilizados no campo `vmProfile.vnetConfig` dos templates. 
-{: .prompt-tip }
-
-### Criando a User Assigned Managed Identity
-
-Vamos criar uma **User Assigned Managed Identity**. Ela será utilizada pelo Image Builder para acessar a VNet e publicar as versões na Compute Gallery. As permissões serão configuradas no Passo 8.
-
-1. Pesquise por **Managed Identities** e clique em **Create**:
+1 - No Portal, pesquise por **Managed Identities** e clique em **Create**:
 
 ![azure-image-builder](assets/img/008/008-azure-image-builder-windows-linux.png){: .shadow .rounded-10 }
 <br>
 
-2. Informe:
-
+2 - Informe:
    * Resource group: `rg-aib-lab-wus2-001`;
    * Region: `West US 2`;
-   * Name: 
-   ```text
-   id-aib-lab-wus2-001
-   ```
-3. Não será necessário selecionar Isolation Scope, basta clicar em **Next**;
-4. Coloque as tags padrões elegíveis na governança conforme a sua necessidade;
-5. Clique em **Create**.
+   * Name: `id-aib-lab-wus2-001`.
+3 - Em **Isolation Scope**, mantenha `None` para reproduzir a configuração deste laboratório. Se optar por `Regional`, a identidade só poderá ser atribuída a recursos de origem na mesma região. Faça essa escolha antes da criação; o Portal não permite alterá-la depois. [Documentação sobre Isolation Scope](https://learn.microsoft.com/en-us/entra/identity/managed-identities-azure-resources/configure-managed-identities-isolation-scope).
+4 - Inclua as tags conforme a governança que estiver utilizando.
+5 - Clique em **Review + Create** e depois em **Create**.
 
 ![azure-image-builder](assets/img/008/009-azure-image-builder-windows-linux.png){: .shadow .rounded-10 }
 <br>
 
-Agora vamos capturar os IDs da identidade, pois iremos utilizá-los nos próximos passos:
+### Consultar os IDs usados nos próximos passos
+
+Como o Portal e o Cloud Shell estão na mesma subscription, não precisamos trocar o contexto. Vou consultar os IDs que serão referenciados nos templates e na atribuição RBAC.
+
+Execute este bloco na mesma sessão do Cloud Shell:
 
 ```bash
 SUBSCRIPTION_ID=$(az account show --query id -o tsv)
@@ -502,28 +477,39 @@ SUBSCRIPTION_ID=$(az account show --query id -o tsv)
 IDENTITY_ID=$(az identity show \
   --resource-group rg-aib-lab-wus2-001 \
   --name id-aib-lab-wus2-001 \
-  --query id \
-  -o tsv)
-
-IDENTITY_CLIENT_ID=$(az identity show \
-  --resource-group rg-aib-lab-wus2-001 \
-  --name id-aib-lab-wus2-001 \
-  --query clientId \
-  -o tsv)
+  --query id -o tsv)
 
 IDENTITY_PRINCIPAL_ID=$(az identity show \
   --resource-group rg-aib-lab-wus2-001 \
   --name id-aib-lab-wus2-001 \
-  --query principalId \
-  -o tsv)
+  --query principalId -o tsv)
 
-echo $IDENTITY_ID
-echo $IDENTITY_CLIENT_ID
-echo $IDENTITY_PRINCIPAL_ID
+BUILD_SUBNET_ID=$(az network vnet subnet show \
+  --resource-group rg-aib-lab-wus2-001 \
+  --vnet-name vnet-aib-lab-wus2-001 \
+  --name snet-aib-build-wus2-001 \
+  --query id -o tsv)
+
+ACI_SUBNET_ID=$(az network vnet subnet show \
+  --resource-group rg-aib-lab-wus2-001 \
+  --vnet-name vnet-aib-lab-wus2-001 \
+  --name snet-aib-aci-wus2-001 \
+  --query id -o tsv)
+
+printf 'SUBSCRIPTION_ID=%s\\nIDENTITY_ID=%s\\nIDENTITY_PRINCIPAL_ID=%s\\nBUILD_SUBNET_ID=%s\\nACI_SUBNET_ID=%s\\n' \
+  "$SUBSCRIPTION_ID" "$IDENTITY_ID" "$IDENTITY_PRINCIPAL_ID" "$BUILD_SUBNET_ID" "$ACI_SUBNET_ID"
 ```
 
-![azure-image-builder](assets/img/008/010-azure-image-builder-windows-linux.png){: .shadow .rounded-10 }
-<br>
+Os valores têm funções diferentes:
+
+- `SUBSCRIPTION_ID`: identifica a subscription nos templates e no escopo da atribuição RBAC;
+- `IDENTITY_ID`: Resource ID da Managed Identity, utilizado no template;
+- `IDENTITY_PRINCIPAL_ID`: identifica a identidade na atribuição da Custom Role;
+- `BUILD_SUBNET_ID` e `ACI_SUBNET_ID`: Resource IDs das subnets, utilizados em `vmProfile.vnetConfig`.
+
+Mantenha essa sessão do Cloud Shell aberta. Se abrir outra sessão, execute o bloco novamente.
+
+<!-- PRINT PENDENTE: substituir as antigas capturas 007 e 010 por uma única captura do bloco consolidado, mostrando a subscription e os cinco valores. -->
 
 ---
 
