@@ -384,7 +384,7 @@ A subnet do ACI precisa ser delegada ao serviço Azure Container Instances. Vamo
 ![azure-image-builder](assets/img/008/005-azure-image-builder-windows-linux.png){: .shadow .rounded-10 }
 <br>
 
-Mantenha as três subnets como privadas, sem acesso de saída padrão. No próximo passo, vamos associar o NAT Gateway para permitir a saída necessária durante os builds e os testes.
+> Na criação das subnets, confira se **Private subnet** (sem acesso de saída padrão) está habilitado. No próximo passo, vamos associar o NAT Gateway para permitir a saída necessária durante os builds e os testes.
 {: .prompt-warning }
 
 ---
@@ -496,7 +496,7 @@ ACI_SUBNET_ID=$(az network vnet subnet show \
   --name snet-aib-aci-wus2-001 \
   --query id -o tsv)
 
-printf 'SUBSCRIPTION_ID=%s\\nIDENTITY_ID=%s\\nIDENTITY_PRINCIPAL_ID=%s\\nBUILD_SUBNET_ID=%s\\nACI_SUBNET_ID=%s\\n' \
+printf 'SUBSCRIPTION_ID=%s\nIDENTITY_ID=%s\nIDENTITY_PRINCIPAL_ID=%s\nBUILD_SUBNET_ID=%s\nACI_SUBNET_ID=%s\n' \
   "$SUBSCRIPTION_ID" "$IDENTITY_ID" "$IDENTITY_PRINCIPAL_ID" "$BUILD_SUBNET_ID" "$ACI_SUBNET_ID"
 ```
 
