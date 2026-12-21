@@ -113,80 +113,264 @@ Essa imagem utiliza como base:
 - **Offer:** `WindowsServerUpgrade`
 - **SKU:** varia conforme a versão de destino, como por exemplo `server2025Upgrade`, `server2022Upgrade`, `server2019Upgrade`, `server2016Upgrade` ou `server2012Upgrade`
 
-Abaixo está um exemplo de script em PowerShell para criar esse disco de mídia de upgrade.
+Mas e se você estiver em um ambiente onde a criação de recursos sem TAGs é bloqueada por uma Azure Policy? Se tentarmos criar o disco primeiro para depois inserir as TAGs, provavelmente nem chegaremos nessa segunda etapa!
 
-1. Abra o **Cloud Shell** no portal do Azure (Para melhor visualização sugerimos que após o carregamento do Cloud Shell você clique em NOVA SESSÃO, assim ele abrirá uma nova aba para facilitar o manuseio);
-2. Ajuste os parâmetros conforme a sua necessidade;
-3. Execute o código abaixo e aguarde o fim da criação do disco.
+Para contemplar esse cenário, vamos utilizar uma versão adaptada do script da Microsoft, que identifica a região e a zona da própria VM, consulta as TAGs do disco de sistema operacional, da VM e do Resource Group e já provisiona o disco de upgrade com as TAGs que configurarmos.
+
+1. Abra o **Cloud Shell** no portal do Azure e selecione PowerShell (Para melhor visualização sugerimos que após o carregamento do Cloud Shell você clique em NOVA SESSÃO, assim ele abrirá uma nova aba para facilitar o manuseio);
+2. Ajuste os parâmetros iniciais do script conforme a VM que você irá atualizar;
+3. Execute o código abaixo inicialmente com `$execute = $false` para validar as informações antes de criar o disco.
 
 ```powershell
-# Resource group of the source VM
-$resourceGroup = "WindowsServerUpgrades"
+& {
+    $ErrorActionPreference = "Stop"
 
-# Location of the source VM
-$location = "WestUS2"
+    # Source VM
+    $subscriptionId = ""
+    $resourceGroup = "rg-windows-server"
+    $vmName = "vm-windows-server"
 
-# Zone of the source VM, if any
-$zone = ""
+    # Upgrade disk
+    $sku = "server2025Upgrade"
+    $diskName = "$vmName-$sku-Disk"
+    $managedDiskSKU = "Standard_LRS"
+    $execute = $false
 
-# Disk name for the that will be created
-$diskName = "WindowsServer2025UpgradeDisk"
+    # Tags
+    $inheritTags = @("Environment","CostCenter","Owner","Application","Project","Department")
+    $requiredTags = @()
+    $customTags = @{}
 
-# Target version for the upgrade - must be one of these five strings: server2025Upgrade, server2022Upgrade, server2019Upgrade, server2016Upgrade or server2012Upgrade
-$sku = "server2025Upgrade"
+    $publisher = "MicrosoftWindowsServer"
+    $offer = "WindowsServerUpgrade"
+    $validSkus = @("server2025Upgrade","server2022Upgrade","server2019Upgrade","server2016Upgrade","server2012Upgrade")
 
-# Common parameters
+    try {
+        if ($sku -notin $validSkus) {
+            throw "Invalid upgrade SKU: $sku"
+        }
 
-$publisher = "MicrosoftWindowsServer"
-$offer = "WindowsServerUpgrade"
-$managedDiskSKU = "Standard_LRS"
+        if ($subscriptionId) {
+            Set-AzContext -SubscriptionId $subscriptionId | Out-Null
+        }
 
-#
-# Get the latest version of the special (hidden) VM Image from the Azure Marketplace
+        $context = Get-AzContext
 
-$versions = Get-AzVMImage -PublisherName $publisher -Location $location -Offer $offer -Skus $sku | sort-object -Descending {[version] $_.Version	}
-$latestString = $versions[0].Version
+        if (-not $context.Subscription.Id) {
+            throw "No Azure subscription selected."
+        }
 
-# Get the special (hidden) VM Image from the Azure Marketplace by version - the image is used to create a disk to upgrade to the new version
+        $rg = Get-AzResourceGroup -Name $resourceGroup
+        $vm = Get-AzVM -ResourceGroupName $resourceGroup -Name $vmName
 
-$image = Get-AzVMImage -Location $location -PublisherName $publisher -Offer $offer -Skus $sku -Version $latestString
+        if ($vm.StorageProfile.OsDisk.OsType -ne "Windows") {
+            throw "The selected VM does not have a Windows OS disk."
+        }
 
-#
-# Create Resource Group if it doesn't exist
-#
+        $location = $vm.Location
+        $zone = $vm.Zones | Select-Object -First 1
+        $osDiskId = $vm.StorageProfile.OsDisk.ManagedDisk.Id
 
-if (-not (Get-AzResourceGroup -Name $resourceGroup -ErrorAction SilentlyContinue)) {
-    New-AzResourceGroup -Name $resourceGroup -Location $location    
+        if (-not $osDiskId -or $vm.StorageProfile.OsDisk.DiffDiskSettings.Option -eq "Local") {
+            throw "The VM must have a persistent managed OS disk."
+        }
+
+        $osDisk = Get-AzResource -ResourceId $osDiskId
+        $tags = @{}
+        $tagSources = @{}
+
+        $sources = @(
+            @{Name = "OS Disk"; Tags = $osDisk.Tags}
+            @{Name = "Virtual Machine"; Tags = $vm.Tags}
+            @{Name = "Resource Group"; Tags = $rg.Tags}
+        )
+
+        foreach ($source in $sources) {
+            foreach ($key in $inheritTags) {
+                if (-not $tags.ContainsKey($key) -and $source.Tags) {
+                    $value = $source.Tags[$key]
+                    if (-not [string]::IsNullOrWhiteSpace([string]$value)) {
+                        $tags[$key] = [string]$value
+                        $tagSources[$key] = $source.Name
+                    }
+                }
+            }
+        }
+
+        foreach ($key in $customTags.Keys) {
+            $tags[$key] = [string]$customTags[$key]
+            $tagSources[$key] = "Custom"
+        }
+
+        Write-Host "=== CONSOLIDATED TAGS ===" -ForegroundColor Cyan
+
+        if ($tags.Count -gt 0) {
+            $tags.Keys | Sort-Object | ForEach-Object {
+                [PSCustomObject]@{
+                    Tag = $_
+                    Value = $tags[$_]
+                    Source = $tagSources[$_]
+                }
+            } | Format-Table -AutoSize
+        } else {
+            Write-Warning "No tags were configured or inherited."
+        }
+
+        $missingTags = @($requiredTags | Where-Object {
+            [string]::IsNullOrWhiteSpace([string]$tags[$_])
+        })
+
+        if ($missingTags.Count -gt 0) {
+            throw "Missing required tags: $($missingTags -join ', ')"
+        }
+
+        if ($tags.Count -gt 50) {
+            throw "The Azure limit of 50 tags per resource was exceeded."
+        }
+
+        $existingDisk = Get-AzDisk -ResourceGroupName $resourceGroup | Where-Object {$_.Name -eq $diskName}
+
+        if ($existingDisk) {
+            throw "The disk '$diskName' already exists. No changes were made."
+        }
+
+        Write-Host "Searching for the latest upgrade image..." -ForegroundColor Cyan
+
+        $latestImage = Get-AzVMImage -PublisherName $publisher -Location $location -Offer $offer -Skus $sku | Sort-Object -Property {[version]$_.Version} -Descending | Select-Object -First 1
+
+        if (-not $latestImage) {
+            throw "Upgrade image '$sku' is not available in '$location'."
+        }
+
+        $image = Get-AzVMImage -Location $location -PublisherName $publisher -Offer $offer -Skus $sku -Version $latestImage.Version
+
+        $diskParams = @{
+            SkuName = $managedDiskSKU
+            CreateOption = "FromImage"
+            Location = $location
+        }
+
+        if ($tags.Count -gt 0) {
+            $diskParams["Tag"] = $tags
+        }
+
+        if ($zone) {
+            $diskParams["Zone"] = [string]$zone
+        }
+
+        $diskConfig = New-AzDiskConfig @diskParams
+        $diskConfig = Set-AzDiskImageReference -Disk $diskConfig -Id $image.Id -Lun 0
+
+        Write-Host "=== DEPLOYMENT SUMMARY ===" -ForegroundColor Cyan
+
+        [PSCustomObject]@{
+            Subscription = $context.Subscription.Name
+            SubscriptionId = $context.Subscription.Id
+            ResourceGroup = $resourceGroup
+            SourceVM = $vmName
+            DiskName = $diskName
+            DiskSKU = $managedDiskSKU
+            Location = $location
+            AvailabilityZone = $(if ($zone) {$zone} else {"Regional"})
+            ImageSKU = $sku
+            ImageVersion = $latestImage.Version
+            Tags = $tags.Count
+            ExecutionMode = $(if ($execute) {"Deployment"} else {"Simulation"})
+        } | Format-List
+
+        if (-not $execute) {
+            Write-Host "Simulation completed. No Azure resources were created or modified." -ForegroundColor Yellow
+            Write-Host 'Review the configuration and set $execute = $true to deploy.'
+            return
+        }
+
+        Write-Host "Creating managed disk '$diskName'..." -ForegroundColor Yellow
+
+        $newDisk = New-AzDisk -ResourceGroupName $resourceGroup -DiskName $diskName -Disk $diskConfig
+        $newDisk | Select-Object Name,ResourceGroupName,Location,Zones,DiskSizeGB,ProvisioningState,Id | Format-List
+
+        if ($newDisk.ProvisioningState -ne "Succeeded") {
+            throw "Verify the disk provisioning state in the Azure portal."
+        }
+
+        if ($newDisk.Tags) {
+            Write-Host "Applied tags:" -ForegroundColor Cyan
+            $newDisk.Tags.GetEnumerator() | Sort-Object Name | Format-Table -AutoSize
+        }
+
+        Write-Host "Upgrade disk created. The source VM has not been modified." -ForegroundColor Green
+    } catch {
+        Write-Host $_.Exception.Message -ForegroundColor Red
+        if ($_.ErrorDetails.Message) {
+            Write-Host $_.ErrorDetails.Message -ForegroundColor Yellow
+        }
+        throw
+    }
 }
-
-#
-# Create Managed Disk from LUN 0
-#
-
-if ($zone){
-    $diskConfig = New-AzDiskConfig -SkuName $managedDiskSKU -CreateOption FromImage -Zone $zone -Location $location
-} else {
-    $diskConfig = New-AzDiskConfig -SkuName $managedDiskSKU -CreateOption FromImage -Location $location
-}
-
-Set-AzDiskImageReference -Disk $diskConfig -Id $image.Id -Lun 0
-
-New-AzDisk -ResourceGroupName $resourceGroup -DiskName $diskName -Disk $diskConfig
 ```
 
-Ficará assim:
+Vamos entender os parâmetros que precisamos alterar:
+
+| Parâmetro | O que precisamos informar? |
+| :--- | :--- |
+| `$subscriptionId` | ID da Subscription. Se deixar vazio, será utilizada a Subscription selecionada no Cloud Shell. |
+| `$resourceGroup` | Resource Group onde está a VM que será atualizada. |
+| `$vmName` | Nome da VM que será atualizada. |
+| `$sku` | Versão do Windows Server para a qual iremos realizar o upgrade. |
+| `$diskName` | Nome do disco de upgrade. Por padrão, será composto pelo nome da VM e o SKU escolhido. |
+| `$execute` | `false` para simular ou `true` para criar o disco. |
+
+**E como ficam as TAGs?**
+
+Na variável `$inheritTags` iremos informar quais TAGs queremos aproveitar dos recursos que já existem. Os nomes que coloquei no script são apenas exemplos, portanto fique à vontade para ajustá-los conforme o padrão do seu ambiente. Caso não queira herdar nenhuma TAG, basta deixar `$inheritTags = @()`.
+
+O script procura primeiro no disco do Sistema Operacional, depois na VM e, por último, no Resource Group. Caso a mesma TAG exista em mais de um recurso, prevalece o primeiro valor não vazio encontrado.
+
+Se no seu ambiente existirem TAGs obrigatórias, você poderá informá-las da seguinte forma:
+
+```powershell
+$requiredTags = @("Environment","CostCenter","Owner")
+```
+
+Caso uma TAG obrigatória não esteja na lista de herança, inclua-a em `$inheritTags` ou informe seu valor em `$customTags`. Se alguma TAG obrigatória estiver ausente ou vazia, o script não criará o disco.
+
+Agora imagine que você precise incluir uma TAG que não existe em nenhum desses recursos ou que o valor de uma TAG herdada precise ser diferente no disco de upgrade. Nesse caso, podemos utilizar:
+
+```powershell
+$customTags = @{
+    Environment = "Production"
+    CostCenter = "IT-001"
+    Owner = "Infrastructure"
+    Purpose = "Windows Server In-Place Upgrade"
+    Lifecycle = "Temporary"
+}
+```
+
+As TAGs informadas em `$customTags` terão prioridade sobre as demais. Lembre-se de que esses valores são apenas exemplos e precisam respeitar as políticas do seu ambiente. Em um ambiente de laboratório sem essa exigência, você pode deixar tanto `$requiredTags` quanto `$customTags` vazios.
+
+> Não saia copiando todas as TAGs de uma VM sem antes entender para que elas são utilizadas. Algumas podem estar associadas a rotinas de automação, backup ou atualização, que não necessariamente se aplicam a um disco temporário.
+{: .prompt-tip }
+
+Após a primeira execução, valide a Subscription, o nome da VM, a região, a zona, a versão da imagem e principalmente as TAGs que serão inseridas. Se está tudo OK, altere o parâmetro `$execute = $true` e execute novamente o script completo.
+
+> A simulação não cria recursos e não executa uma avaliação completa das Azure Policies. Caso ocorra um erro `RequestDisallowedByPolicy` durante a criação, valide a política indicada no erro e ajuste as TAGs ou demais parâmetros conforme necessário.
+{: .prompt-warning }
+
+Ao fim da execução, teremos o disco provisionado no mesmo Resource Group da VM. Abaixo estão os prints da execução com a versão original do script, para que você possa identificar o resultado esperado no Azure:
+
 ![winserver-upgrade](assets/img/005/009-windows-server-upgrade-azure.png){: .shadow .rounded-10}
 <br>
 ![winserver-upgrade](assets/img/005/010-windows-server-upgrade-azure.png){: .shadow .rounded-10}
 <br>
 
-> OBS 1 - Caso você não saiba o nome corretamente da região do seu recurso, acesse essa lista -> [List of All Regions on Azure](https://learn.microsoft.com/en-us/azure/reliability/regions-list?tabs=all)
+> OBS 1 - Não precisamos mais informar manualmente a região ou a zona. O script irá consultar essas informações na VM de origem.
 {: .prompt-info }
-> OBS 2 - Esse disco deve ser criado na mesma região da VM e, se a VM estiver em zona, preferencialmente na mesma zona também. 
+> OBS 2 - Nessa etapa a VM não será desligada, reiniciada ou modificada. Estamos apenas criando a mídia que será anexada no próximo passo.
 {: .prompt-info }
-> OBS 3 - O disco que foi provisionado possui um espaço de exatamente 10GB apenas para essa função. 
+> OBS 3 - Mesmo sendo um disco temporário, ele gera custo de armazenamento enquanto existir. Após finalizar e validar o upgrade, lembre-se de desanexá-lo e excluí-lo.
 {: .prompt-info }
 
+---
 
 #### Passo 4
 
@@ -320,7 +504,7 @@ Outro detalhe também que você irá notar no Portal do Azure é que a versão i
 - [x] Passo 2 - Executar o OS Upgrade Assessment Tool
 - [x] Passo 3 - Verificar disco, licenciamento, idioma e uso de Managed Disks
 - [x] Passo 4 - Criar snapshot do disco do sistema e dos discos de dados
-- [x] Passo 5 - Criar a mídia de upgrade em formato de Managed Disk
+- [x] Passo 5 - Validar as TAGs e criar a mídia de upgrade em formato de Managed Disk
 - [x] Passo 6 - Anexar o disco de upgrade na VM
 - [x] Passo 7 - Executar o setup do Windows Server
 - [x] Passo 8 - Acompanhar o progresso e aguardar reinicializações
@@ -336,6 +520,9 @@ Outro detalhe também que você irá notar no Portal do Azure é que a versão i
 | :---|:---|
 | In-place upgrade for VMs running Windows Server in Azure | <https://learn.microsoft.com/pt-br/azure/virtual-machines/windows-in-place-upgrade> |
 | Overview of Windows Server upgrades | <https://learn.microsoft.com/pt-br/windows-server/get-started/upgrade-overview> |
+| New-AzDiskConfig | <https://learn.microsoft.com/pt-br/powershell/module/az.compute/new-azdiskconfig> |
+| Set-AzDiskImageReference | <https://learn.microsoft.com/pt-br/powershell/module/az.compute/set-azdiskimagereference> |
+| Azure Policy para TAGs | <https://learn.microsoft.com/pt-br/azure/azure-resource-manager/management/tag-policies> |
 | Requisitos de hardware do Windows Server | <https://learn.microsoft.com/pt-br/windows-server/get-started/hardware-requirements?tabs=storage&pivots=windows-server-2025>
 | :---|:---|
 
