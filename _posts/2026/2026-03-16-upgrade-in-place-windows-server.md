@@ -33,12 +33,13 @@ Antes de sair clicando em tudo, precisamos alinhar as expectativa. O upgrade in-
 
 ### Pre-requisitos
 
-- Possuir permissão de no mínimo Contributor da Subscription;
+- Possuir as permissões RBAC necessárias para as operações, preferencialmente no escopo de menor privilégio;
 - Validar previamente a matriz de upgrade da versão atual para a versão de destino - [Versões](https://learn.microsoft.com/pt-br/azure/virtual-machines/windows-in-place-upgrade#prerequisites);
-- Garantir mínimo **32GB** de espaço livre suficiente no disco do sistema operacional;
+- Garantir espaço livre suficiente para o upgrade; os 32 GB são um mínimo de instalação, não uma garantia de espaço para a atualização;
+- Validar a edição, o idioma da mídia (en-US) e o licenciamento por volume/ativação KMS quando aplicável;
 - Somente **Managed Disks** é aceito, outro tipo não é suportado;
-- Criar snapshot do disco do sistema operacional e, se houver disco de dados também;
-- *(opcional)* Desabilitar temporariamente antivírus e firewall dentro do S.O.
+- Criar snapshots do disco do sistema operacional e dos discos de dados, além de garantir backup consistente e plano de rollback;
+- Avaliar a orientação da Microsoft sobre antivírus, antispyware e firewall; em ambiente corporativo, qualquer desabilitação temporária precisa ser aprovada e revertida posteriormente.
 
 > A Microsoft também recomenda a execução da ferramenta de assessment antes do processo para validar compatibilidade e possíveis impedimentos.
 {: .prompt-info }
@@ -80,7 +81,7 @@ Como todo administrador, você precisa pensar sempre na proteção e restauraç�
 <br>
 Essa etapa é o que vai te salvar caso o upgrade falhe no meio do processo ou o sistema não volte de forma saudável.
 
-> Upgrade in-place sem snapshot é aposta. E ambiente corporativo não combina com aposta. 
+> Upgrade in-place sem snapshot e plano de recuperação é aposta. E ambiente corporativo não combina com aposta. 
 {: .prompt-danger }
 <br>
 1 - No portal do Azure, acesse o Disco da VM em questão em Disks > OS Disk:
@@ -452,7 +453,7 @@ Nesse momento, você pode acompanhar o progresso por meio da funcionalidade de s
 ![winserver-upgrade](assets/img/005/020-windows-server-upgrade-azure.png){: .shadow .rounded-10}
 <br>
 
-Quando a atualização de fato estiver finalizada, aparecerá uma tela semelhante a essa abaixo, o que quer dizer que podemos ir para a finalização de todo processo:
+Quando a VM voltar à tela de logon, podemos iniciar as validações do próximo passo. Essa tela, por si só, não confirma que todo o upgrade e as aplicações foram homologados:
 ![winserver-upgrade](assets/img/005/021-windows-server-upgrade-azure.png){: .shadow .rounded-10}
 <br>
 
@@ -476,7 +477,7 @@ Concluído o upgrade, valide cuidadosamente o ambiente:
 * * Reabilite antivírus, antispyware e firewall, caso tenham sido desabilitados;
 * * Mantenha os snapshots por uma janela segura e remova-os quando não forem mais necessários.
 
-> Utilize a limpeza de Disco e selecione todos os itens disponíveis incluindo as instalações anteriores para liberar espaço e não levar nenhum lixo a frente. 
+> Utilize a limpeza de Disco somente após a homologação. Antes de remover instalações anteriores, confirme que não serão mais necessárias para recuperação ou rollback. 
 {: .prompt-warning }
 
 ![winserver-upgrade](assets/img/005/024-windows-server-upgrade-azure.png){: .shadow .rounded-10}
@@ -486,7 +487,7 @@ Concluído o upgrade, valide cuidadosamente o ambiente:
 
 ---
 
-Outro detalhe também que você irá notar no Portal do Azure é que a versão informada está devidamente atualizada:
+Outro detalhe que você poderá notar no Portal do Azure é a versão do sistema operacional reportada pela VM. No exemplo abaixo, ela foi atualizada:
 
 **Versão anterior:**
 ![winserver-upgrade](assets/img/005/026-windows-server-upgrade-azure.png){: .shadow .rounded-10}
@@ -495,6 +496,9 @@ Outro detalhe também que você irá notar no Portal do Azure é que a versão i
 **Versão Atual:**
 ![winserver-upgrade](assets/img/005/027-windows-server-upgrade-azure.png){: .shadow .rounded-10}
 <br>
+
+> Mesmo com a versão atualizada dentro da VM, os metadados da imagem original no Azure podem permanecer inalterados. A Microsoft não oferece suporte oficial a Azure Update Manager, Automatic Guest Patching, Automatic OS Image Upgrades e Hotpatching após esse tipo de upgrade. Esses recursos podem funcionar ou falhar; se o suporte a eles for necessário, a recomendação é criar uma nova VM com a imagem de destino. [Saiba mais](https://learn.microsoft.com/pt-br/azure/virtual-machines/windows-in-place-upgrade).
+{: .prompt-warning }
 
 ---
 
@@ -513,18 +517,123 @@ Outro detalhe também que você irá notar no Portal do Azure é que a versão i
 
 ---
 
+## Troubleshooting: quando o upgrade in-place não sai como planejado
+
+Em outra oportunidade, precisei atualizar uma VM com Windows Server 2019 Datacenter para Windows Server 2025 Datacenter. Encontramos dois problemas: uma falha de inicialização e, posteriormente, outra durante o Windows Setup.
+
+#### 1 - Conversão de Gen1 para Gen2 e Secure Boot
+
+Nesse cenário também precisávamos modernizar a VM para Generation 2 com Trusted Launch. Não confunda essa conversão com o upgrade do S.O., são procedimentos distintos!
+
+Valide os [pré-requisitos de Gen1 para Gen2](https://learn.microsoft.com/pt-br/azure/virtual-machines/trusted-launch-existing-vm-gen-1), incluindo tamanho da VM, backup, ASR e criptografia. Com o backup e o rollback preparados, execute na VM de origem como administrador:
+
+```powershell
+mbr2gpt /validate /allowFullOS
+```
+
+Somente se a validação for bem-sucedida, execute:
+
+```powershell
+mbr2gpt /convert /allowFullOS
+```
+
+Em seguida, siga o procedimento oficial para configurar Trusted Launch no Azure, com a VM desalocada. Não reinicie a VM convertida antes de concluir a alteração no Azure.
+
+> A conversão não pode ser revertida simplesmente alterando a geração pelo Portal do Azure. A recuperação depende do backup ou restore point anterior.
+{: .prompt-danger }
+
+Ao habilitar o Secure Boot, encontramos o erro `0xc0000428`:
+
+![Windows Boot Manager com erro de assinatura digital 0xc0000428](assets/img/005/028-windows-server-upgrade-azure.webp){: .shadow .rounded-10}
+*Falha na validação da assinatura digital durante o boot.*
+<br>
+
+#### 2 - Recuperação offline do Windows
+
+Utilizamos uma [VM auxiliar para recuperação offline](https://learn.microsoft.com/pt-br/troubleshoot/azure/virtual-machines/windows/troubleshoot-recovery-disks-portal-windows). Prefira trabalhar em uma cópia do disco e valide a letra da unidade no Disk Management. No nosso caso era F:.
+
+```powershell
+Get-Disk | Format-Table Number,PartitionStyle
+Get-Partition | Format-Table DiskNumber,PartitionNumber,DriveLetter,Type
+chkdsk /f F:
+DISM /Image:F:\ /Cleanup-Image /ScanHealth
+DISM /Image:F:\ /Cleanup-Image /CheckHealth
+```
+
+O CHKDSK corrigiu inconsistências no NTFS. O disco estava em GPT, com uma partição do tipo System. Também executamos SFC offline, mas não preservamos os resultados conclusivos do SFC e do DISM.
+
+Validamos ainda a assinatura do driver apontado pelo Windows Boot Manager:
+
+```powershell
+Get-AuthenticodeSignature 'F:\Windows\System32\drivers\InDsKflt.sys' | Select-Object Status,StatusMessage,SignatureType
+```
+
+O resultado foi `Valid`, porém isso não garante a aceitação do driver pelas [políticas de integridade de código em modo kernel](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/kernel-mode-code-signing-requirements--windows-vista-and-later-).
+
+A VM voltou a inicializar com Secure Boot desabilitado e vTPM habilitado:
+
+![Trusted Launch com Secure Boot desabilitado e vTPM habilitado](assets/img/005/029-windows-server-upgrade-azure.webp){: .shadow .rounded-10}
+*Configuração de recuperação da inicialização.*
+<br>
+
+> Não comprovamos a causa-raiz da falha de assinatura. A desabilitação do Secure Boot foi uma medida de recuperação, não uma recomendação permanente. Investigue os drivers e reavalie a habilitação.
+{: .prompt-warning }
+
+#### 3 - Falha no Windows Setup: DuplicateUserProfileFailure
+
+Com a VM funcionando novamente, iniciamos o upgrade para 2025, porém o setup apresentou a mensagem `Windows Server installation has failed`.
+
+Antes de tentar novamente, vamos analisar os logs e o SetupDiag:
+
+```powershell
+Get-Content 'C:\$WINDOWS.~BT\Sources\Panther\setuperr.log' -Tail 100
+Get-Content 'C:\Windows\Logs\SetupDiag\SetupDiagResults.xml'
+```
+
+O [SetupDiag](https://learn.microsoft.com/en-us/windows/deployment/upgrade/setupdiag) identificou o bloqueio fatal:
+
+```text
+ProfileName: DuplicateUserProfileFailure
+ErrorCode: 0x000004E5
+```
+
+O erro `0x8007001F` também aparecia nos logs de migração. Duas identidades distintas estavam associadas ao mesmo diretório de perfil. Para localizar possíveis duplicidades:
+
+```powershell
+Get-CimInstance Win32_UserProfile | Where-Object { -not $_.Special -and $_.LocalPath } | Group-Object LocalPath | Where-Object Count -gt 1 | ForEach-Object { $_.Group | Select-Object SID,LocalPath,Loaded }
+```
+
+Confira as associações no registro:
+
+```powershell
+Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\*' | Select-Object PSChildName,ProfileImagePath,State,RefCount
+```
+
+Antes de corrigir, valide identidades, sessões, serviços, tarefas agendadas e permissões. Faça backup dos dados e do registro. A orientação do SetupDiag é remover a conta problemática por um método suportado, se ela não for necessária.
+
+No nosso caso, removemos apenas a referência obsoleta no ProfileList, preservando a pasta de perfil e a conta do Active Directory.
+
+> Não saia excluindo chaves do registro! Essa decisão foi específica do ambiente, após investigação das dependências, e não deve ser automatizada ou repetida sem validação e rollback.
+{: .prompt-danger }
+
+Após a correção, conseguimos concluir o upgrade para Windows Server 2025 Datacenter. A homologação das aplicações é uma etapa separada.
+
+---
+
 ## Artigos
 
-| :---|:---|
 | Nome | Link |
-| :---|:---|
+| :--- | :--- |
 | In-place upgrade for VMs running Windows Server in Azure | <https://learn.microsoft.com/pt-br/azure/virtual-machines/windows-in-place-upgrade> |
 | Overview of Windows Server upgrades | <https://learn.microsoft.com/pt-br/windows-server/get-started/upgrade-overview> |
 | New-AzDiskConfig | <https://learn.microsoft.com/pt-br/powershell/module/az.compute/new-azdiskconfig> |
 | Set-AzDiskImageReference | <https://learn.microsoft.com/pt-br/powershell/module/az.compute/set-azdiskimagereference> |
 | Azure Policy para TAGs | <https://learn.microsoft.com/pt-br/azure/azure-resource-manager/management/tag-policies> |
-| Requisitos de hardware do Windows Server | <https://learn.microsoft.com/pt-br/windows-server/get-started/hardware-requirements?tabs=storage&pivots=windows-server-2025>
-| :---|:---|
+| Requisitos de hardware do Windows Server | <https://learn.microsoft.com/pt-br/windows-server/get-started/hardware-requirements?tabs=storage&pivots=windows-server-2025> |
+| Conversão Gen1 para Gen2 | <https://learn.microsoft.com/pt-br/azure/virtual-machines/trusted-launch-existing-vm-gen-1> |
+| Recuperação offline de VM Windows | <https://learn.microsoft.com/pt-br/troubleshoot/azure/virtual-machines/windows/troubleshoot-recovery-disks-portal-windows> |
+| SetupDiag | <https://learn.microsoft.com/en-us/windows/deployment/upgrade/setupdiag> |
+| Logs de upgrade do Windows | <https://learn.microsoft.com/en-us/windows/deployment/upgrade/log-files> |
 
 ---
 
@@ -532,7 +641,7 @@ Outro detalhe também que você irá notar no Portal do Azure é que a versão i
 
 E chegamos ao fim de mais um artigo em nosso blog!
 
-A ideia aqui foi te mostrar que, **sim é possível realizar um upgrade in-place de Windows Server em uma VM do Azure de forma suportada e organizada**, desde que você respeite o caminho de upgrade, proteja rollback e entenda os impactos operacionais no Azure.
+A ideia aqui foi te mostrar que, **sim é possível realizar um upgrade in-place de Windows Server em uma VM do Azure de forma suportada e organizada**, desde que você respeite o caminho de upgrade, tenha um plano de rollback e entenda os impactos operacionais no Azure.
 
 No próximo artigo irei trazer como realizar esta mesma configuração, porém em uma VM Client, ou seja, iremos atualizar juntos uma VM com Windows 10 para Windows 11!
 
