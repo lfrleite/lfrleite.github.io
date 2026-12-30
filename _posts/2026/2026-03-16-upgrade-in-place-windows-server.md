@@ -525,7 +525,29 @@ Em outra oportunidade, precisei atualizar uma VM com Windows Server 2019 Datacen
 
 Nesse cenário também precisávamos modernizar a VM para Generation 2 com Trusted Launch. Não confunda essa conversão com o upgrade do S.O., são procedimentos distintos!
 
-Valide os [pré-requisitos de Gen1 para Gen2](https://learn.microsoft.com/pt-br/azure/virtual-machines/trusted-launch-existing-vm-gen-1), incluindo tamanho da VM, backup, ASR e criptografia. Com o backup e o rollback preparados, execute na VM de origem como administrador:
+Valide os [pré-requisitos de Gen1 para Gen2](https://learn.microsoft.com/pt-br/azure/virtual-machines/trusted-launch-existing-vm-gen-1), incluindo tamanho da VM, backup, ASR e criptografia.
+
+**Azure Backup: Standard Policy x Enhanced Policy**
+
+Antes de executar o MBR2GPT, um detalhe importante! Se a VM já estiver protegida por uma Standard Policy no Azure Backup, será necessário migrar para uma Enhanced Policy antes de habilitar o Trusted Launch.
+
+![Bloqueio do Trusted Launch devido à Standard Policy](assets/img/005/030-windows-server-upgrade-azure.webp){: .shadow .rounded-10}
+<br>
+
+1. Confirme que não há jobs de backup em andamento e acesse **Recovery Services Vault > Backup Items > Azure Virtual Machine**;
+2. Selecione a VM e, em **Change Backup Policy**, escolha o subtipo **Enhanced** e uma política compatível com os requisitos de proteção;
+3. Em **Backup Jobs**, acompanhe as operações **Configure backup (Migrate policy)** e **Backup**. Aguarde a conclusão de ambas e valide os pontos de recuperação.
+
+Em um cenário real, a migração levou aproximadamente **6 horas**, incluindo o backup disparado pelo processo. Faça essa etapa antecipadamente, pois a duração varia conforme o ambiente e não representa necessariamente indisponibilidade da VM.
+
+![Jobs de migração e backup concluídos](assets/img/005/031-windows-server-upgrade-azure.webp){: .shadow .rounded-10}
+*Recorte anonimizado dos jobs concluídos: 5h50min de migração e 5h48min de backup.*
+<br>
+
+> A migração pode gerar custos adicionais e, após concluída, não permite retornar à Standard Policy. Revise a frequência e a retenção da nova política. [Saiba mais](https://learn.microsoft.com/pt-br/azure/backup/backup-azure-vm-migrate-enhanced-policy).
+{: .prompt-warning }
+
+Com o backup e o rollback preparados, execute na VM de origem como administrador:
 
 ```powershell
 mbr2gpt /validate /allowFullOS
@@ -631,6 +653,7 @@ Após a correção, conseguimos concluir o upgrade para Windows Server 2025 Data
 | Azure Policy para TAGs | <https://learn.microsoft.com/pt-br/azure/azure-resource-manager/management/tag-policies> |
 | Requisitos de hardware do Windows Server | <https://learn.microsoft.com/pt-br/windows-server/get-started/hardware-requirements?tabs=storage&pivots=windows-server-2025> |
 | Conversão Gen1 para Gen2 | <https://learn.microsoft.com/pt-br/azure/virtual-machines/trusted-launch-existing-vm-gen-1> |
+| Migração do Azure Backup para Enhanced Policy | <https://learn.microsoft.com/pt-br/azure/backup/backup-azure-vm-migrate-enhanced-policy> |
 | Recuperação offline de VM Windows | <https://learn.microsoft.com/pt-br/troubleshoot/azure/virtual-machines/windows/troubleshoot-recovery-disks-portal-windows> |
 | SetupDiag | <https://learn.microsoft.com/en-us/windows/deployment/upgrade/setupdiag> |
 | Logs de upgrade do Windows | <https://learn.microsoft.com/en-us/windows/deployment/upgrade/log-files> |
