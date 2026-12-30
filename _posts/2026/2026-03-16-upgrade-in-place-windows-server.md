@@ -519,26 +519,22 @@ Outro detalhe que você poderá notar no Portal do Azure é a versão do sistema
 
 ## Troubleshooting: quando o upgrade in-place não sai como planejado
 
-Em outra oportunidade, precisei atualizar uma VM com Windows Server 2019 Datacenter para Windows Server 2025 Datacenter. Encontramos dois problemas: uma falha de inicialização e, posteriormente, outra durante o Windows Setup.
+Em projetos de upgrade do Windows Server, encontramos algumas situações que merecem atenção. Separei o que fazer em cada uma delas, incluindo os resultados obtidos.
 
-#### 1 - Conversão de Gen1 para Gen2 e Secure Boot
+#### 1 - Azure Backup: Standard Policy x Enhanced Policy
 
-Nesse cenário também precisávamos modernizar a VM para Generation 2 com Trusted Launch. Não confunda essa conversão com o upgrade do S.O., são procedimentos distintos!
-
-Valide os [pré-requisitos de Gen1 para Gen2](https://learn.microsoft.com/pt-br/azure/virtual-machines/trusted-launch-existing-vm-gen-1), incluindo tamanho da VM, backup, ASR e criptografia.
-
-**Azure Backup: Standard Policy x Enhanced Policy**
-
-Antes de executar o MBR2GPT, um detalhe importante! Se a VM já estiver protegida por uma Standard Policy no Azure Backup, será necessário migrar para uma Enhanced Policy antes de habilitar o Trusted Launch.
+Se, além do upgrade do S.O., você pretende habilitar o Trusted Launch, se atente a um detalhe importante! Uma VM já protegida por uma Standard Policy no Azure Backup precisa migrar para Enhanced Policy antes dessa alteração.
 
 ![Bloqueio do Trusted Launch devido à Standard Policy](assets/img/005/030-windows-server-upgrade-azure.webp){: .shadow .rounded-10}
 <br>
+
+**Como resolver:**
 
 1. Confirme que não há jobs de backup em andamento e acesse **Recovery Services Vault > Backup Items > Azure Virtual Machine**;
 2. Selecione a VM e, em **Change Backup Policy**, escolha o subtipo **Enhanced** e uma política compatível com os requisitos de proteção;
 3. Em **Backup Jobs**, acompanhe as operações **Configure backup (Migrate policy)** e **Backup**. Aguarde a conclusão de ambas e valide os pontos de recuperação.
 
-Em um cenário real, a migração levou aproximadamente **6 horas**, incluindo o backup disparado pelo processo. Faça essa etapa antecipadamente, pois a duração varia conforme o ambiente e não representa necessariamente indisponibilidade da VM.
+A migração foi concluída com sucesso em aproximadamente **6 horas**, incluindo o backup disparado pelo processo. Faça essa etapa antecipadamente, pois a duração varia conforme o ambiente e não representa necessariamente indisponibilidade da VM.
 
 ![Jobs de migração e backup concluídos](assets/img/005/031-windows-server-upgrade-azure.webp){: .shadow .rounded-10}
 *Recorte anonimizado dos jobs concluídos: 5h50min de migração e 5h48min de backup.*
@@ -547,11 +543,20 @@ Em um cenário real, a migração levou aproximadamente **6 horas**, incluindo o
 > A migração pode gerar custos adicionais e, após concluída, não permite retornar à Standard Policy. Revise a frequência e a retenção da nova política. [Saiba mais](https://learn.microsoft.com/pt-br/azure/backup/backup-azure-vm-migrate-enhanced-policy).
 {: .prompt-warning }
 
+#### 2 - Conversão de Gen1 para Gen2 e falha no Secure Boot (0xc0000428)
+
+Em outra oportunidade, ao atualizar uma VM com Windows Server 2019 Datacenter para Windows Server 2025 Datacenter, também precisávamos modernizá-la para Generation 2 com Trusted Launch. Não confunda essa conversão com o upgrade do S.O., são procedimentos distintos!
+
+Valide os [pré-requisitos de Gen1 para Gen2](https://learn.microsoft.com/pt-br/azure/virtual-machines/trusted-launch-existing-vm-gen-1), incluindo tamanho da VM, backup, ASR e criptografia.
+
 Com o backup e o rollback preparados, execute na VM de origem como administrador:
 
 ```powershell
 mbr2gpt /validate /allowFullOS
 ```
+
+> A conversão não pode ser revertida simplesmente alterando a geração pelo Portal do Azure. A recuperação depende do backup ou restore point anterior.
+{: .prompt-danger }
 
 Somente se a validação for bem-sucedida, execute:
 
@@ -561,16 +566,13 @@ mbr2gpt /convert /allowFullOS
 
 Em seguida, siga o procedimento oficial para configurar Trusted Launch no Azure, com a VM desalocada. Não reinicie a VM convertida antes de concluir a alteração no Azure.
 
-> A conversão não pode ser revertida simplesmente alterando a geração pelo Portal do Azure. A recuperação depende do backup ou restore point anterior.
-{: .prompt-danger }
-
-Ao habilitar o Secure Boot, encontramos o erro `0xc0000428`:
+Após a conversão, ao habilitar o Secure Boot, encontramos o erro `0xc0000428`:
 
 ![Windows Boot Manager com erro de assinatura digital 0xc0000428](assets/img/005/028-windows-server-upgrade-azure.webp){: .shadow .rounded-10}
 *Falha na validação da assinatura digital durante o boot.*
 <br>
 
-#### 2 - Recuperação offline do Windows
+**Diagnóstico e recuperação offline do Windows**
 
 Utilizamos uma [VM auxiliar para recuperação offline](https://learn.microsoft.com/pt-br/troubleshoot/azure/virtual-machines/windows/troubleshoot-recovery-disks-portal-windows). Prefira trabalhar em uma cópia do disco e valide a letra da unidade no Disk Management. No nosso caso era F:.
 
@@ -592,11 +594,15 @@ Get-AuthenticodeSignature 'F:\Windows\System32\drivers\InDsKflt.sys' | Select-Ob
 
 O resultado foi `Valid`, porém isso não garante a aceitação do driver pelas [políticas de integridade de código em modo kernel](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/kernel-mode-code-signing-requirements--windows-vista-and-later-).
 
-A VM voltou a inicializar com Secure Boot desabilitado e vTPM habilitado:
+**Como recuperamos a inicialização?**
+
+Após os testes, constatamos que o Windows voltava a inicializar quando desabilitávamos o Secure Boot, mantendo o vTPM habilitado. Fizemos esse ajuste em **Configuration > Security type** da VM, com ela desalocada:
 
 ![Trusted Launch com Secure Boot desabilitado e vTPM habilitado](assets/img/005/029-windows-server-upgrade-azure.webp){: .shadow .rounded-10}
-*Configuração de recuperação da inicialização.*
+*Configuração que permitiu recuperar a inicialização da VM.*
 <br>
+
+**Resultado:** a VM voltou a inicializar normalmente e pudemos retomar o upgrade do Windows Server.
 
 > Não comprovamos a causa-raiz da falha de assinatura. A desabilitação do Secure Boot foi uma medida de recuperação, não uma recomendação permanente. Investigue os drivers e reavalie a habilitação.
 {: .prompt-warning }
@@ -604,6 +610,8 @@ A VM voltou a inicializar com Secure Boot desabilitado e vTPM habilitado:
 #### 3 - Falha no Windows Setup: DuplicateUserProfileFailure
 
 Com a VM funcionando novamente, iniciamos o upgrade para 2025, porém o setup apresentou a mensagem `Windows Server installation has failed`.
+
+**Diagnóstico**
 
 Antes de tentar novamente, vamos analisar os logs e o SetupDiag:
 
@@ -631,6 +639,8 @@ Confira as associações no registro:
 Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\*' | Select-Object PSChildName,ProfileImagePath,State,RefCount
 ```
 
+**Como corrigimos?**
+
 Antes de corrigir, valide identidades, sessões, serviços, tarefas agendadas e permissões. Faça backup dos dados e do registro. A orientação do SetupDiag é remover a conta problemática por um método suportado, se ela não for necessária.
 
 No nosso caso, removemos apenas a referência obsoleta no ProfileList, preservando a pasta de perfil e a conta do Active Directory.
@@ -638,7 +648,7 @@ No nosso caso, removemos apenas a referência obsoleta no ProfileList, preservan
 > Não saia excluindo chaves do registro! Essa decisão foi específica do ambiente, após investigação das dependências, e não deve ser automatizada ou repetida sem validação e rollback.
 {: .prompt-danger }
 
-Após a correção, conseguimos concluir o upgrade para Windows Server 2025 Datacenter. A homologação das aplicações é uma etapa separada.
+**Resultado:** após a correção, conseguimos concluir o upgrade para Windows Server 2025 Datacenter. A homologação das aplicações é uma etapa separada.
 
 ---
 
